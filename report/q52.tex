@@ -1,0 +1,80 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1.6cm]{geometry}
+\usepackage{amsmath,amssymb,mathtools,booktabs,microtype}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\newcommand{\head}[1]{\textbf{#1.}\ }
+
+\begin{document}
+% ======== BEGIN QUESTION 5.2 (copy from here into the main report) ========
+\section*{Question 5.2: Robustification Against Uncertainty}
+
+\head{Principle} The wind $w=\bar w+\tfrac{s}{10}(y+\ell)+\xi$ is split by what can be known: the known part and the expected
+gust go into the \emph{plan}; the gust surprise is cancelled by \emph{feedforward} at 50\,Hz; the residual error is bounded by a
+\emph{tube} that feeds a convex penalty.
+
+\head{1. Wind in the plan} At replanning the gust estimate is $\hat\xi_0$ and $\mathbb E[\xi(t_p+\sigma)]=\hat\xi_0e^{-\sigma/\tau}$.
+With $w_k=\bar w+\frac{s}{10}(y_k+\ell)$ (shear frozen at node $k$), $e_1=(1,0)$ and $d_k=\hat\xi_0e^{-t_k/\tau}\tau$, the exact
+zero-order-hold step is
+$v_{k+1}=v_k+\Delta t(u_k+g+w_ke_1)+d_k(1-e^{-\Delta t/\tau})e_1$ and
+$r_{k+1}=r_k+\Delta t\,v_k+\tfrac{\Delta t^2}{2}(u_k+g+w_ke_1)+d_k\big(\Delta t-\tau(1-e^{-\Delta t/\tau})\big)e_1$.
+The drifts are parameters, so the dynamics stay affine (DPP SOCP) and the plan leans into the wind in advance.
+
+\head{2. Estimation and feedforward} Each step,
+$\hat\xi_j=(1-\lambda)\phi\hat\xi_{j-1}+\lambda\big(\tfrac{\Delta v_x}{h}-a^{\rm eng}_x-w_{\rm det}\big)$, $\phi=e^{-h/\tau}$, $h=0.02$\,s,
+with $\lambda=0.05$ (0.4\,s memory): the residual is dominated by engine noise. The tracking law gets
+$a_{{\rm cmd},x}\mathrel{-}=\gamma\,[\hat\xi(t)-\hat\xi_0e^{-(t-t_p)/\tau}]+[w_{\rm det}(y)-w_{\rm det}(y_{\rm ref})]$, $\gamma=0.7$:
+only the surprise relative to the plan is cancelled (no double compensation). Offline (true gust read from the simulator for
+diagnosis only; 20 training seeds), the RMS estimation error is 56--76\% of the RMS gust.
+
+\head{3. Error tube} With $\zeta=(e_x,\dot e_x,\delta\xi)$ and the horizontal PD gains $K_p,K_d$: $\zeta^+=A\zeta+b\varepsilon$,
+$A=\begin{psmallmatrix}1-\frac{h^2}{2}K_p&h-\frac{h^2}{2}K_d&\frac{h^2}{2}c\\-hK_p&1-hK_d&hc\\0&0&\phi\end{psmallmatrix}$,
+$b=(0,0,\sigma_\xi\sqrt{1-\phi^2})$, $c=1-\gamma_e$. Since $\rho(A)\le0.991$ for $\tau\in[1,2]$\,s, the Lyapunov recursion
+$P^+=APA^\top+bb^\top$, $P_0=\mathrm{diag}(0,0,\sigma_\xi^2/4)$, stays bounded; it is tabulated once for $t\le1.5$\,s.
+Then $\sigma_x^2(t)=P_{11}(t)+\sigma_{rb,x}^2$ and $\sigma_y=\sigma_{rb,y}$, where $\sigma_{rb}=(0.12,0.05)$\,m is the RMS tracking error
+measured on wind-free flights (attitude lag, turbulence torque). For a wall of unit normal $n$: $\sigma=\sqrt{n_x^2\sigma_x^2+n_y^2\sigma_y^2}$.
+We tuned $\gamma_e=0.35$ and the 1.5\,s cap; the measured feedforward gain on $\delta\xi$ is only 12--21\%, so $\gamma_e$ is optimistic.
+Over the 10 scenarios, 97--100\% of the tracking errors satisfy $|e_x|\le2\sigma_x(t)$, but 0.4--0.5\,s after replanning the RMS error
+exceeds the tube in S02 (0.144 against 0.121\,m) and S03 (0.164 against 0.125\,m). Horizons beyond 0.5\,s (the replanning period) are never validated.
+
+\head{4. Convex risk cost} For the wall faces $n_{ik}^\top r_k\ge b_{ik}$ of Question 5.1 (inflated by the lander box), let
+$z_{ik}=(n_{ik}^\top r_k-b_{ik})/\sigma_{ik}$. $\Phi(-z)$ is convex for $z\ge0$, hence bounded below by its tangents at
+$z_m\in\{0,0.4,\dots,2\}$: $q_{ik}\ge\Phi(-z_m)-\varphi(z_m)(z_{ik}-z_m)$, $q_{ik}\ge0$ (linear in $r$, with $n/\sigma$ and $b/\sigma$
+as parameters); the maximum error is 0.005 on $[0,2]$ and 0.008 beyond. The guidance problem is
+\[
+\min\ \Delta t\sum_k\sigma_k+W_h\sum_{i,k}q_{ik}+W_e\sum_{i,k}s_{ik}+W_u\sum_k\|u_{k+1}-u_k\|,\quad
+\text{region faces } n_{ik}^\top r_k\ge b_{ik}-s_{ik},\ s_{ik}\ge0,
+\]
+plus the Question 5.1 constraints, with $W_h=5$, $W_e=3000$, $W_u=0.02$. The slack $s$ (exact penalty) lets a lander pushed out of its
+corridor still receive a plan. Two corridor walls at distances $d\pm x$ with equal $\sigma$ give $\Phi(-\frac{d+x}{\sigma})+\Phi(-\frac{d-x}{\sigma})$,
+convex and even in $x$, so the penalty centers the trajectory (canyon S05). Narrow regions also limit the planned tilt to $10^\circ$,
+and flight time is stretched by 1.35 for body rotation. \emph{This is not a probabilistic guarantee}: $q$ underestimates each marginal,
+nodes are correlated, the Gaussian assumption and the half-plane linearization are approximations, and the smoothing term voids the lossless
+theorem (certified numerically during search, not during shrinking-horizon replans).
+
+\smallskip
+{\small\centering\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\multicolumn{6}{c}{\textbf{Ablation}, 500 episodes (seeds 100--149, not used for tuning), 4--8\,ms/step}\\
+Variant & score & $\Delta$ vs full ($\pm$95\%) & success (\%) & hazard (\%) & worst (hazards/50)\\
+\midrule
+Full (submitted)              & 80.9 & --            & 97.0 & 2.2  & S05 (6)\\
+No feedforward                & 73.6 & $-7.4\pm2.9$  & 91.8 & 6.4  & S05 (11), S02 (10)\\
+Wind not in plan              & 78.9 & $-2.1\pm2.1$  & 95.8 & 4.0  & S05 (10), S10 (7)\\
+Wind, ff, $q$, $W_u$ all off  & 54.9 & $-26.0\pm5.0$ & 79.6 & 16.2 & S05 (32), S02 (27)\\
+Risk cost off ($W_h\approx0$) & 82.4 & $+1.5\pm1.7$  & 98.2 & 1.4  & S03, S05, S10 (2)\\
+Risk and smoothing off ($W_u=0$) & 78.7 & $-2.3\pm2.5$ & 96.2 & 3.0 & S05 (7)\\
+Tube with $\gamma_e=0$, no cap & 79.5 & $-1.5\pm1.6$ & 96.0 & 3.2 & S05 (11)\\
+\bottomrule
+\end{tabular}\par}
+
+\head{Conclusion} Safety comes mainly from disturbance rejection: the feedforward is worth $7.4\pm2.9$ points, and without it hazards rise
+from 0 to 10/50 in S02 and from 6 to 11/50 in S05. The convex risk penalty did \emph{not} help on unseen seeds: switching it off gives
+$+1.5\pm1.7$ points, and S05 is worse with it (65 against 78 points). The gain of the robust SOCP over the plain one comes from the
+smoothing term ($3.8\pm2.3$ points).
+% ======== END QUESTION 5.2 ========
+\end{document}
