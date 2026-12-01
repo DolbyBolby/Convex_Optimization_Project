@@ -360,7 +360,8 @@ class WindTube:
 
     Rien de tout cela ne dépend de la position du lander : la table est calculée UNE fois, dans le constructeur."""
 
-    def __init__(self, wind, kp_x, kd_x, sigma_rb=(0.15, 0.10), est_frac=0.25, t_max=15.0, h=DT):
+    def __init__(self, wind, kp_x, kd_x, sigma_rb=(0.15, 0.10), est_frac=0.25, t_max=15.0, h=DT,
+                 gamma_eff=0.0, t_cap=None):
         # wind = spec["wind"] ; kp_x, kd_x = gains PD horizontaux de la cascade ; sigma_rb = (sigma_rb,x, sigma_rb,y)
         # (le contrôleur passe toujours ses valeurs calibrées (0.12, 0.05), la valeur par défaut ici ne sert pas) ;
         # est_frac = part de la variance de la rafale encore inconnue au replanning ; t_max = durée de la table.
@@ -370,15 +371,17 @@ class WindTube:
         #   e_x(j+1)   = e_x + h e_vx + h^2/2 a_err   ->  (1 - h^2/2 Kp) e_x + (h - h^2/2 Kd) e_vx + h^2/2 delta_xi
         #   e_vx(j+1)  = e_vx + h a_err               ->  -h Kp e_x + (1 - h Kd) e_vx + h delta_xi
         #   delta_xi(j+1) = phi delta_xi + bruit      (la surprise de rafale suit elle-même un processus OU, (34))
-        A = np.array([[1 - 0.5 * h * h * kp_x, h - 0.5 * h * h * kd_x, 0.5 * h * h],
-                      [-h * kp_x, 1 - h * kd_x, h],
+        cg = 1.0 - gamma_eff
+        A = np.array([[1 - 0.5 * h * h * kp_x, h - 0.5 * h * h * kd_x, 0.5 * h * h * cg],
+                      [-h * kp_x, 1 - h * kd_x, h * cg],
                       [0.0, 0.0, phi]])
         # Le bruit n'entre que par la rafale, avec l'amplitude qui maintient l'écart-type stationnaire à sigma_xi.
         bw = np.array([0.0, 0.0, s_xi * math.sqrt(1 - phi * phi)])
         # Proposition A.1 : la covariance reste bornée si toutes les valeurs propres de A_cl sont de module < 1
         # (c'est le cas avec les gains de la cascade ; l'assertion protège contre un mauvais réglage).
         assert np.max(np.abs(np.linalg.eigvals(A))) < 1.0, "the PD gains must stabilize the error dynamics"
-        self.h, self.J = h, int(round(t_max / h))       # J = nombre de pas de 0.02 s dans la table (750 pour 15 s)
+        t_end = t_max if t_cap is None else min(t_max, t_cap)
+        self.h, self.J = h, int(round(t_end / h))       # J = nombre de pas de 0.02 s dans la table
         # P : covariance initiale ; Q = b_w b_w^T : covariance ajoutée à chaque pas par le bruit.
         P, Q = np.diag([0.0, 0.0, est_frac * s_xi ** 2]), np.outer(bw, bw)
         var = np.empty(self.J + 1)
@@ -545,15 +548,18 @@ class RobustLanderSOCP(LanderSOCP):
         de W_em, le « poids d'urgence ».
     On AJOUTE : les variables de risque q_{i,k}, leurs contraintes (31)-(32) et le terme W_haz sum q dans l'objectif."""
 
-    def __init__(self, p=PARAMS, N=20, g=-10.0, n_walls=4, w_haz=150.0, w_em=None, n_risk=None, **kw):
-        w_em = 20.0 * w_haz if w_em is None else w_em             # W_em >= 20 W_haz (Section 7.5)
+    def __init__(self, p=PARAMS, N=20, g=-10.0, n_walls=4, w_haz=150.0, w_em=None, n_risk=None, z_tan=None,
+                 w_du=0.0, **kw):
+        w_em = max(3000.0, 20.0 * w_haz) if w_em is None else w_em  # W_em >= max(3000, 20 W_haz)
         # Construit tout le SOCP de base avec n_walls emplacements de murs ; **kw transmet les autres réglages
         # (mode, terminal, theta_max_deg, glide_from, thrust_frac, y_gate, v_gate, x_tol, map_limits, shear).
         super().__init__(p, N, g, n_obs=n_walls, w_slack=w_em, **kw)
-        self.n_walls, self.w_haz, self.w_em = n_walls, w_haz, w_em
+        self.n_walls, self.w_haz, self.w_em, self.z_tan, self.w_du = n_walls, w_haz, w_em, z_tan, w_du
         # Les murs du risque peuvent différer des murs physiques (GCS : faces des régions pour la contrainte, vrais
         # obstacles pour le risque). Par défaut, ce sont les mêmes.
         self.n_risk = n_walls if n_risk is None else n_risk
+        alpha_tan = ALPHA_TAN if z_tan is None else np.array([-norm_pdf(z) for z in z_tan])
+        beta_tan = BETA_TAN if z_tan is None else np.array([norm_tail(z) + z * norm_pdf(z) for z in z_tan])
         # Paramètres du risque. On veut z = (n^T r - b) / sigma. Écrire (1/sigma) * (n^T r) multiplierait deux
         # paramètres (1/sigma et n) par une variable (r), ce qui est interdit par les règles DPP (le problème devrait
         # être recompilé à chaque résolution). On donne donc directement Hs = n / sigma et bs = b / sigma : un seul
@@ -570,12 +576,14 @@ class RobustLanderSOCP(LanderSOCP):
             # Épigraphe du maximum des tangentes (31) : q au-dessus de CHACUNE des 6 droites alpha_m z + beta_m.
             # Comme q est minimisé (il est dans l'objectif avec un poids positif), il se colle à la plus haute des
             # droites (ou à 0) : q = max(0, L_1(z), ..., L_6(z)) ~ Phi(-z) à l'optimum (Proposition C.2).
-            cons += [q >= a * z + b for a, b in zip(ALPHA_TAN, BETA_TAN)]
+            cons += [q >= a * z + b for a, b in zip(alpha_tan, beta_tan)]
             risk.append(cp.sum(q))                          # risque total de cet emplacement sur tout l'horizon
         self.risk = cp.sum(cp.hstack(risk)) if risk else cp.Constant(0.0)     # sum_{i,k} q_{i,k}
         # Objectif (21) = objectif de LanderSOCP (carburant dt sum sigma + W_em sum slack) + W_haz sum q.
         # self.prob.objective.args[0] est l'expression qui était minimisée dans LanderSOCP.
         obj = self.prob.objective.args[0] + w_haz * self.risk
+        if w_du > 0.0:
+            obj = obj + w_du * cp.sum(cp.norm(self.u[1:] - self.u[:-1], 2, axis=1))
         # Nouveau problème : mêmes contraintes que LanderSOCP + celles du risque. Il remplace self.prob, donc
         # LanderSOCP.set_time et les paramètres hérités continuent de fonctionner tels quels.
         self.prob = cp.Problem(cp.Minimize(obj), self.prob.constraints + cons)
@@ -667,7 +675,8 @@ class WindRobustController(CascadeController):
 
     def __init__(self, spec, use_drift=True, use_ff=True, use_risk=True, use_walls=True, n_walls=4, w_haz=150.0,
                  gamma_ff=0.7, lam=0.05, sigma_rb=(0.12, 0.05), est_frac=0.25, d_active=4.0, n_scp=2,
-                 theta_plan_deg=25.0, gamma_deg=30.0, glide_from=None, term_gains=(0.8, 0.5, 2.5), **kw):
+                 theta_plan_deg=25.0, gamma_deg=30.0, glide_from=None, term_gains=(0.8, 0.5, 2.5),
+                 gamma_eff=0.0, t_cap=None, z_tan=None, **kw):
         # Réglages (valeurs et justification au point 7 du résumé) :
         #   use_drift / use_ff / use_risk / use_walls : activer la Phase 1 / 2 / 3 / les murs (étude d'ablation) ;
         #   n_walls : emplacements de murs par nœud ; w_haz : poids W_haz du risque ;
@@ -703,10 +712,11 @@ class WindRobustController(CascadeController):
                                   terminal="gate", theta_max_deg=theta_plan_deg, gamma_deg=gamma_deg,
                                   glide_from=glide_from,
                                   thrust_frac=self.derate, y_gate=self.y_gate, v_gate=self.v_gate, x_tol=self.x_tol,
-                                  map_limits=lim, shear=self.wind["shear"] if use_drift else 0.0)
+                                  map_limits=lim, shear=self.wind["shear"] if use_drift else 0.0, z_tan=z_tan)
         self.walls = HazardWalls(spec, n_walls, d_active)                         # interface 5.1 (murs)
         # Tube de la Phase 3.1, calculé une fois avec les gains PD HORIZONTAUX de la cascade (indice 0 = axe x).
-        self.tube = WindTube(self.wind, self.kp_trk[0], self.kd_trk[0], sigma_rb, est_frac)
+        self.tube = WindTube(self.wind, self.kp_trk[0], self.kd_trk[0], sigma_rb, est_frac,
+                             gamma_eff=gamma_eff, t_cap=t_cap)
 
     # ------------------------------------------------------------------ début d'épisode et pas de contrôle
     def reset(self):
@@ -727,6 +737,8 @@ class WindRobustController(CascadeController):
             self.xi_hat = self.gust.update(info["state"], self.a_prev)
         self.log["xi_hat"].append(self.xi_hat)
         out = super().act(obs, info)
+        if info is not None and info.get("fuel_left", 1.0) <= 0.0:
+            out = np.array([-1.0, out[1]])
         self.a_prev = np.asarray(out, float)
         return out
 

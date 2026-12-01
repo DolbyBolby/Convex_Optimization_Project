@@ -150,9 +150,9 @@ class LanderSOCP:
         self.b = [cp.Parameter(N + 1, name=f"b{j}") for j in range(n_obs)]
         slack = []
         for H, b in zip(self.H, self.b):
-            nu1, nu2 = cp.Variable(N, nonneg=True), cp.Variable(N - 1, nonneg=True)
+            nu1, nu2 = cp.Variable(N, nonneg=True), cp.Variable(N, nonneg=True)
             cons += [cp.sum(cp.multiply(H[1:], r[1:]), axis=1) >= b[1:] - nu1,      # node k
-                     cp.sum(cp.multiply(H[1:N], r[2:]), axis=1) >= b[1:N] - nu2]     # node k+1 (whole chord)
+                     cp.sum(cp.multiply(H[:N], r[1:]), axis=1) >= b[:N] - nu2]       # node k+1 (whole chord)
             slack += [cp.sum(nu1), cp.sum(nu2)]
         self.slack = cp.sum(cp.hstack(slack)) if slack else cp.Constant(0.0)
         if trust_region:

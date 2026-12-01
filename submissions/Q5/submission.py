@@ -19,10 +19,12 @@ class GCSPolicy(WindRobustController):
       narrow_tilt_deg  inclinaison maximale planifiée dans les régions de largeur < narrow_width (m) ;
       terminal_vx      |v_x| maximal (m/s) pour passer en descente terminale avant la porte."""
 
-    def __init__(self, spec, use_risk=False, w_haz=20.0, tgo_margin=1.35, narrow_width=2.0, narrow_tilt_deg=10.0,
-                 terminal_vx=1.0, **kw):
-        self.narrow_width, self.narrow_tilt_deg, self.terminal_vx = narrow_width, narrow_tilt_deg, terminal_vx
-        super().__init__(spec, use_risk=use_risk, w_haz=w_haz, tgo_margin=tgo_margin, **kw)
+    def __init__(self, spec, use_risk=True, w_haz=5.0, gamma_eff=0.35, t_cap=1.5,
+                 z_tan=tuple(np.linspace(0.0, 2.0, 6)), w_du=0.02, tgo_margin=1.35, narrow_width=2.0,
+                 narrow_tilt_deg=10.0, terminal_vx=1.0, **kw):
+        self.narrow_width, self.narrow_tilt_deg, self.terminal_vx, self.w_du = narrow_width, narrow_tilt_deg, terminal_vx, w_du
+        super().__init__(spec, use_risk=use_risk, w_haz=w_haz, gamma_eff=gamma_eff, t_cap=t_cap, z_tan=z_tan,
+                         tgo_margin=tgo_margin, **kw)
         start = to_pad(spec, spec["start"][:2])
         gate = self.gate = np.array([0.0, self.y_gate])
         carte = load_map(spec)
@@ -82,11 +84,11 @@ class GCSPolicy(WindRobustController):
             return self._search(s)
         path, switches = self.route
         times = [k * self.plan["dt"] - elapsed for k in switches]    # temps restant avant chaque changement
-        while times and times[0] <= 0 and self.regions[path[1]].contains(s[:2]):
+        while times and times[0] <= 0.5 * remaining / self.N and self.regions[path[1]].contains(s[:2]):
             path, times = path[1:], times[1:]                        # région quittée
 
         # d'abord les contraintes strictes, puis souples (le vent peut avoir poussé hors des régions)
-        for max_slack, factors, offsets in ((1e-6, (1.0, 1.15, 1.3), (0, -2, 2, -4, 4)),
+        for max_slack, factors, offsets in ((1e-6, (1.0, 1.15, 1.3), (0, -2, 2)),
                                             (np.inf, (1.0, 1.3), (0,))):
             for factor in factors:
                 for offset in offsets:
@@ -103,7 +105,7 @@ class GCSPolicy(WindRobustController):
     def _adopt(self, path, switches, sol):
         self.route = (path, switches)
         return dict(kind="gcs", tgo=sol.tgo, dt=sol.tgo / self.N, p=sol.p, v=sol.v, a=sol.u, m=np.exp(sol.z),
-                    sol=sol, xi0=self.planner.xi0, wind=True)     # clés lues par _reference et le feedforward
+                    sol=sol, xi0=self.planner.xi0, wind=self.use_drift)  # clés lues par _reference et le feedforward
 
 
 def make_policy(spec):

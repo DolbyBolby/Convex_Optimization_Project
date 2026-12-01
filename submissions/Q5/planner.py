@@ -52,7 +52,8 @@ class PathPlanner:
                        thrust_frac=ctrl.derate, y_gate=ctrl.y_gate, v_gate=ctrl.v_gate, x_tol=ctrl.x_tol,
                        shear=wind["shear"])
         self.socp = (RobustLanderSOCP(ctrl.p, self.N, ctrl.g, n_walls=self.faces, n_risk=self.hazards.n_walls,
-                                      w_haz=ctrl.G.w_haz, **options) if self.use_risk
+                                      w_haz=ctrl.G.w_haz, z_tan=ctrl.G.z_tan, w_du=getattr(ctrl, "w_du", 0.0),
+                                      **options) if self.use_risk
                      else LanderSOCP(ctrl.p, self.N, ctrl.g, n_obs=self.faces, **options))
         # inclinaison maximale |u_x| <= tan_max u_y par intervalle, active dans les régions étroites
         self.narrow = [np.ptp([x for x, _ in r.points]) < ctrl.narrow_width for r in regions]
@@ -131,9 +132,16 @@ class PathPlanner:
             return True
 
         # 1. grille grossière
-        for offsets in itertools.product((-4, 0, 4), repeat=len(base)):
-            for tgo in np.arange(1.5, 9.01, 0.5):
-                attempt([s + d for s, d in zip(base, offsets)], tgo)
+        grid = np.arange(1.5, 9.01, 0.75)
+        if len(base) >= 2:
+            sws = [base] + [[s + (d if j == i else 0) for j, s in enumerate(base)]
+                            for i in range(len(base)) for d in (-4, 4)]
+        else:
+            sws = [[s + d for s, d in zip(base, offsets)]
+                   for offsets in itertools.product((-4, 0, 4), repeat=len(base))]
+        for switches in sws:
+            for tgo in grid:
+                attempt(switches, tgo)
         if not found:
             return None
 
