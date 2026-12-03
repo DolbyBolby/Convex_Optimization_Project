@@ -1,0 +1,65 @@
+\subsection*{5.1 Guidance Formulation and Hazard Avoidance}
+
+\textbf{Free space.} Rocks, no-fly zones and terrain are convex polygons $O_j$. We inflate each by the box
+$B=[-1.15,1.15]^2$\,m, which contains the lander, so that its centre only has to avoid $\bigcup_j(O_j\oplus B)$.
+Cutting the remaining nonconvex set vertically at all vertices and edge intersections gives free trapezoids; a chain
+of adjacent trapezoids yields a convex region (above all its floors, below all its ceilings). We keep a small greedy
+cover of overlapping regions $\mathcal R_i=\{r: A_ir\le c_i\}$. A \emph{path} is a sequence of overlapping regions
+from the start to the approach gate; $i_k$ denotes the region assigned to interval $k$.
+
+\textbf{Guidance problem.} For a fixed path, switching nodes and time-to-gate $t_g$, with $N=20$,
+$\Delta t=t_g/N$, measured state $(\hat r,\hat v,\hat m)$, $\bar\rho_2=0.9\rho_2$, $e_x=(1,0)$, $r_k=(x_k,y_k)$,
+$\delta_k=z_k-z_0(t_k)$ and known wind $w_{\mathrm{det}}(y)=\bar w+\frac{s}{10}(y+\ell)$, we solve
+\begin{align*}
+\min\quad & \Delta t\sum_k\sigma_k+w_{\mathrm{haz}}\sum_{i,k}q_{i,k}+w_{\mathrm{em}}\sum_k\mathbf 1^\top(\nu_k+\nu'_k)+w_u\sum_k\norm{u_{k+1}-u_k}\\
+\text{s.t.}\quad
+& r_0=\hat r,\quad v_0=\hat v,\quad z_0=\ln\hat m, \qquad a_k=u_k+g+w_{\mathrm{det}}(y_k)\,e_x,\\
+& v_{k+1}=v_k+\Delta t\,a_k+\Delta v_{\xi,k}e_x,\qquad r_{k+1}=r_k+\Delta t\,v_k+\tfrac{\Delta t^2}{2}a_k+\Delta x_{\xi,k}e_x,\\
+& z_{k+1}=z_k-\alpha\Delta t\,\sigma_k,\qquad z_0(t_k)\le z_k\le z^{\max}_k,\qquad z_N\ge\ln m_{\mathrm{dry}},\\
+& \norm{u_k}\le\sigma_k,\qquad u_{k,y}\ge\sigma_k\cos25^\circ,\\
+& \rho_1e^{-z_0(t_k)}\big(1-\delta_k+\tfrac12\delta_k^2\big)\le\sigma_k\le\bar\rho_2e^{-z_0(t_k)}(1-\delta_k),\\
+& |x_N|\le0.5,\qquad y_N=y_g,\qquad v_N=(0,-v_g),\\
+& A_{i_k}r_k\le c_{i_k}+\nu_k,\qquad A_{i_k}r_{k+1}\le c_{i_k}+\nu'_k,\qquad \nu_k,\nu'_k\ge0,\\
+& |u_{k,x}|\le u_{k,y}\tan10^\circ\ \text{ if }\mathcal R_{i_k}\text{ is narrower than 2\,m},\qquad r_k\in\text{map box},
+\end{align*}
+where $z_0(t_k),z^{\max}_k$ are the log-masses at full ($\bar\rho_2$) and minimum thrust (clipped at $\ln m_{\mathrm{dry}}$), and the gate is
+$(y_g,v_g)=(1,1.2)$, or $(1.5,0.8)$ in low gravity. $\Delta v_{\xi,k},\Delta x_{\xi,k}$ (expected gust drift), $q_{i,k}$ (risk penalty)
+are defined in Section~5.2, and $(w_{\mathrm{haz}},w_{\mathrm{em}},w_u)=(5,3000,0.02)$. No glide slope is needed, since the terrain is part of the obstacles.
+Below the gate, the terminal descent controller takes over. The risk penalty uses, for the obstacles closest to a
+reference $\tilde r_k$, the half-planes $n_{i,k}^\top r_k\ge b_{i,k}$ tangent at the closest point and shifted by the
+support of the lander box ($1.0\times1.15$\,m half-sizes).
+
+\begin{table}[H]
+\centering
+\small
+\renewcommand{\arraystretch}{1.05}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Constraint} & \textbf{Status} & \textbf{Conservative?} \\
+\midrule
+Initial state, gate, map box & natively convex (linear) & exact \\
+Mass update and mass bounds & convex after $z=\ln m$ (linear) & exact \\
+Translation with wind & affine approximation: shear frozen at $y_k$, mean gust & neither \\
+$\norm{u_k}\le\sigma_k$, tilt cone (SOC) & lossless convexification, checked numerically & exact if certified \\
+Thrust bounds (SOC, linear) & Taylor approximation (Question~1.3); $0.9\rho_2$ & yes \\
+Region constraints (linear), $\nu=0$ & inner approximation of the free space & yes, on chords \\
+Region constraints, $\nu>0$ & soft fallback, exact $\ell_1$ penalty & no \\
+Narrow-region tilt (linear) & additional natively convex restriction & yes \\
+Obstacle half-planes (penalty only) & linearization of the obstacle exterior & yes \\
+Low gravity: $0\le\sigma_k$ replaces lower bound & relaxation of $\{0\}\cup[\rho_1,\rho_2]$, \emph{not} lossless & no \\
+\bottomrule
+\end{tabular}
+\caption{Status of the guidance constraints.}
+\label{tab:q51}
+\end{table}
+
+Since both ends of interval $k$ lie in the convex set $\mathcal R_{i_k}$, so does the whole chord; only the parabolic
+arc can leave it, by about $\Delta t^2\norm{a_k}/8$. The lossless theorem does not cover active region constraints or
+the smoothing term, so a plan is certified if $\max_k(\sigma_k-\norm{u_k})/\max(\sigma_k,1)\le10^{-3}$.
+
+\textbf{Discrete choices.} The region sequence is the only combinatorial part of the problem. Instead of a mixed-integer
+program, we rank paths by the length of their shortest polyline (a small SOCP) and, for the best two, search the
+switching nodes and $t_g$ by a coarse grid followed by local refinement. The best plan is re-solved with $1.35\,t_g$ to
+leave time for rotations. Every $0.5$\,s we keep the path and try the remaining time ($\times1$, $1.15$, $1.3$) with
+switches shifted by $0,\pm2$ nodes and $\nu=0$; if all fail, we allow $\nu>0$, and only then search again. Replans are
+not required to be certified. Each SOCP is solved to global optimality, but this outer search is a heuristic.

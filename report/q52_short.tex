@@ -1,0 +1,50 @@
+\subsection*{5.2 Robustification Against Uncertainty}
+
+Section~5.1 already includes the known wind $w_{\mathrm{det}}(y)$. We now address the unknown OU horizontal gust $\xi(t)$ (correlation time $\tau$, stationary std $\sigma_\xi$) and rigid-body errors. A $50\,\mathrm{Hz}$ loop (step $h=0.02$\,s, $t_j=jh$, $\phi=e^{-h/\tau}$) runs alongside the SOCP replanner of 5.1 (every $0.5$\,s, at time $t_{\mathrm{plan}}$, with relative node times $s_k=k\Delta t$).
+
+\paragraph{Stage~1: Gust Estimation and Multi-Rate Feedforward.}
+\begin{itemize}
+  \item \textbf{Causal estimator ($50\,\mathrm{Hz}$).} The velocity change, minus the applied motor acceleration and the known wind, gives a raw gust sample, which is OU-filtered ($\lambda=0.05$):
+  \begin{equation}
+    \xi_{\mathrm{raw},j} = \frac{v_{x,j} - v_{x,j-1}}{h} - a_{x,\mathrm{motor},j-1} - w_{\mathrm{det}}(y_{j-1}), \qquad
+    \hat{\xi}_j = (1-\lambda)\phi\,\hat{\xi}_{j-1} + \lambda\,\xi_{\mathrm{raw},j}.
+    \label{eq:ou_est}
+  \end{equation}
+  \item \textbf{Predictive SOCP.} With $\hat{\xi}_0=\hat{\xi}(t_{\mathrm{plan}})$, integrating the conditional OU mean $\hat{\xi}_0e^{-s/\tau}$ over each interval gives the drifts
+  \begin{equation}
+    \Delta v_{\xi,k} = \hat{\xi}_0 e^{-s_k/\tau}\tau\bigl(1 - e^{-\Delta t/\tau}\bigr), \qquad
+    \Delta x_{\xi,k} = \hat{\xi}_0 e^{-s_k/\tau}\tau\bigl[\Delta t - \tau\bigl(1 - e^{-\Delta t/\tau}\bigr)\bigr],
+    \label{eq:ou_drift}
+  \end{equation}
+  entering the horizontal dynamics of 5.1 as \texttt{cp.Parameter} terms (linear, DPP-compliant).
+  \item \textbf{Surprise-only feedforward.} The plan already counts the predicted gust, so the horizontal PD law (Q4 gains $K_{p,x}=1.5$, $K_{d,x}=2.5$) only cancels the \emph{surprise} $\Delta\hat{\xi}_j = \hat{\xi}_j - \hat{\xi}_0 e^{-(t_j - t_{\mathrm{plan}})/\tau}$ and the shear mismatch $\Delta w_{\mathrm{det},j} = w_{\mathrm{det}}(y_j) - w_{\mathrm{det}}(y_{\mathrm{ref},j})$ (ref: plan reference):
+  \begin{equation}
+    a_{\mathrm{cmd},x,j} = u_{x,\mathrm{plan},j} + K_{p,x}(x_{\mathrm{ref},j} - x_j) + K_{d,x}(v_{x,\mathrm{ref},j} - v_{x,j}) - \gamma_{\mathrm{ff}}\,\Delta\hat{\xi}_j - \Delta w_{\mathrm{det},j},
+    \label{eq:ff_cmd}
+  \end{equation}
+  with $\gamma_{\mathrm{ff}}=0.7$ to limit noise and tilt oscillations. Without a plan (terminal descent, fallback), all of $\hat{\xi}_j$ and $w_{\mathrm{det}}$ is cancelled. If a replan fails, the previous plan is kept while more than $0.3$\,s of it remain.
+\end{itemize}
+
+\paragraph{Stage~2: Obstacle Margins via a Convex Risk Penalty.}
+For a half-plane $n_{i,k}^\top r_k \ge b_{i,k}$ of 5.1, let $d_{i,k}:=n_{i,k}^\top r_k - b_{i,k}$. Tightening it to $d_{i,k}\ge \Phi^{-1}(1-\varepsilon)\,\sigma_{i,k}$ would bound the crossing probability at node $k$ by $\varepsilon$ for a Gaussian error ($\Phi,\varphi$: standard normal CDF and density), but opposing margins in a narrow corridor can make the SOCP infeasible. We therefore penalize the risk in the objective instead.
+
+\textbf{Error spread.} The closed-loop error $\zeta_j = (\delta x_j, \delta v_{x,j}, \delta\hat\xi_j)^\top$ (position, velocity, gust mis-estimate) is modelled by $\zeta_{j+1} = A_{cl}\zeta_j + b_w \epsilon_j$, $\epsilon_j\sim\mathcal{N}(0,1)$, $b_w=(0,0,\sigma_\xi\sqrt{1-\phi^2})^\top$, so that
+\begin{equation}
+  P_{j+1} = A_{cl} P_j A_{cl}^\top + b_w b_w^\top, \quad
+  A_{cl}=\begin{pmatrix}1-\frac{h^2}{2}K_{p,x} & h-\frac{h^2}{2}K_{d,x} & \frac{h^2}{2}(1-\gamma_e)\\
+  -hK_{p,x} & 1-hK_{d,x} & h(1-\gamma_e)\\ 0 & 0 & \phi\end{pmatrix},
+  \label{eq:lyap}
+\end{equation}
+with a tuned effective feedforward gain $\gamma_e=0.35$ and $P_0=\mathrm{diag}(0,0,\sigma_\xi^2/4)$. It is tabulated once per episode up to $1.5$\,s, then held constant. At node $k$ we take $\Sigma_{r,k} := \mathrm{diag}(\sigma_{x,\mathrm{wind},k}^2+\sigma_{rb,x}^2,\ \sigma_{rb,y}^2)$, where $\sigma_{x,\mathrm{wind},k}^2$ is the position entry of $P$ at time $s_k$ and $(\sigma_{rb,x},\sigma_{rb,y})=(0.12,0.05)$\,m are residuals measured on wind-free rollouts. Only the error normal to a half-plane matters:
+\begin{equation}
+  \sigma_{i,k} := \sqrt{n_{i,k}^\top \Sigma_{r,k}\, n_{i,k}},
+  \label{eq:sigdir}
+\end{equation}
+for up to four obstacles within $4$\,m of each node. A wall thus gets the full wind spread, a roof flown over from above only $\sigma_{rb,y}$.
+
+\textbf{Penalty.} The crossing probability $\Phi(-d_{i,k}/\sigma_{i,k})$ is convex for $d_{i,k}\ge0$ but not SOC-representable. We under-approximate it there by $M=6$ tangent lines at $\bar z_m\in\{0,0.4,\dots,2\}$, with $\alpha_m=-\varphi(\bar z_m)$, $\beta_m=\Phi(-\bar z_m)+\bar z_m\varphi(\bar z_m)$ computed offline:
+\begin{equation}
+  q_{i,k} \ge \alpha_m\,d_{i,k}/\sigma_{i,k} + \beta_m, \quad m=1,\dots,M, \qquad q_{i,k}\ge 0,
+  \label{eq:tangent}
+\end{equation}
+and add $w_{\mathrm{haz}}\sum_{i,k} q_{i,k}$ to the objective, so $q_{i,k}$ equals the largest of these bounds at optimality. The penalty vanishes for $d_{i,k}/\sigma_{i,k}\gtrsim2.4$ and keeps growing on the unsafe side, which favours the middle of a corridor. It is a heuristic risk measure, not a probabilistic guarantee. The only softened constraints are the region constraints of 5.1 ($\nu_k,\nu'_k\ge0$, weight $w_{\mathrm{em}}\gg w_{\mathrm{haz}}$), used only when no replan with $\nu=0$ is feasible. All added terms are affine in $r_k$ for precomputed $\sigma_{i,k}$, so the problem remains an SOCP.

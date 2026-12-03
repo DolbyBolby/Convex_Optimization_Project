@@ -1,0 +1,90 @@
+\subsection*{5.2 Robustification Against Uncertainty}
+
+With deterministic wind $w_{\mathrm{det}}(y)$ already in Section~5.1, robustification addresses the unknown zero-mean OU horizontal gust $\xi(t)$ (correlation time $\tau$, stationary std $\sigma_\xi$) and unmodeled rigid-body/torque errors. Extending \texttt{CascadeController}, it couples two time scales: a \emph{fast} $50\,\mathrm{Hz}$ loop running at fixed step $h = 0.02\,\mathrm{s}$ (index $j$, episode time $t_j = jh$, OU decay $\phi = e^{-h/\tau}$, measured state $(x_j, y_j, v_{x,j}, v_{y,j})$), and a \emph{slow} SOCP replanner triggered every $0.5\,\mathrm{s}$. At each replanning instant $t_{\mathrm{plan}}$, the SOCP plans over the remaining flight horizon $[t_{\mathrm{plan}},\, t_{\mathrm{plan}} + t_{\mathrm{go}}]$ of duration $t_{\mathrm{go}}$ (time-to-go), splitting it into $N = 20$ uniform intervals of step $\Delta t = t_{\mathrm{go}}/N$, with relative node times $s_k = k\Delta t$ ($k = 0,\dots,N$) measured from $t_{\mathrm{plan}}$. Robustification comprises \textbf{Stage~1} (gust estimation and feedforward) and \textbf{Stage~2} (convex obstacle risk penalty).
+
+\paragraph{Stage~1: Causal Gust Estimation and Multi-Rate Feedforward.}
+Three coordinated blocks reject $\xi(t)$ without double-counting:
+\begin{itemize}
+  \item \textbf{Causal estimator ($50\,\mathrm{Hz}$).} From the observed velocity change, applied horizontal motor acceleration $a_{x,\mathrm{motor},j-1}$, and $w_{\mathrm{det}}(y_{j-1})$, we compute the raw gust $\xi_{\mathrm{raw},j}$ and its OU-filtered estimate $\hat{\xi}_j$ ($\lambda = 0.05$):
+  \begin{equation}
+    \xi_{\mathrm{raw},j} = \frac{v_{x,j} - v_{x,j-1}}{h} - a_{x,\mathrm{motor},j-1} - w_{\mathrm{det}}(y_{j-1}), \qquad
+    \hat{\xi}_j = (1-\lambda)\phi\,\hat{\xi}_{j-1} + \lambda\,\xi_{\mathrm{raw},j}.
+    \label{eq:ou_est}
+  \end{equation}
+
+  \item \textbf{Predictive SOCP (every $0.5\,\mathrm{s}$).} At $t_{\mathrm{plan}}$, freezing $\hat{\xi}_0 = \hat{\xi}(t_{\mathrm{plan}})$ and integrating the conditional OU mean $\hat{\xi}_0 e^{-s/\tau}$ over $s \in [s_k, s_{k+1})$ ($k = 0,\dots,N-1$) yields the velocity and position drifts
+  \begin{equation}
+    \Delta v_{\xi,k} = \hat{\xi}_0 e^{-s_k/\tau}\tau\bigl(1 - e^{-\Delta t/\tau}\bigr), \qquad
+    \Delta x_{\xi,k} = \hat{\xi}_0 e^{-s_k/\tau}\tau\Bigl[\Delta t - \tau\bigl(1 - e^{-\Delta t/\tau}\bigr)\Bigr],
+    \label{eq:ou_drift}
+  \end{equation}
+  added as known \texttt{cp.Parameter} terms to Section~5.1's horizontal dynamics (linear, DPP-compliant).
+
+  \item \textbf{Surprise-only feedforward ($50\,\mathrm{Hz}$).} For $t_j \ge t_{\mathrm{plan}}$, the horizontal PD law (Q4 gains $K_{p,x}=1.5$, $K_{d,x}=2.5$; ZOH plan references $x_{\mathrm{ref},j}, y_{\mathrm{ref},j}, v_{x,\mathrm{ref},j}, u_{x,\mathrm{plan},j}$) subtracts only the unmodeled \emph{surprise} $\Delta\hat{\xi}_j = \hat{\xi}_j - \hat{\xi}_0 e^{-(t_j - t_{\mathrm{plan}})/\tau}$ and shear mismatch $\Delta w_{\mathrm{det},j} = w_{\mathrm{det}}(y_j) - w_{\mathrm{det}}(y_{\mathrm{ref},j})$ to form the commanded acceleration $a_{\mathrm{cmd},x,j}$:
+  \begin{equation}
+    a_{\mathrm{cmd},x,j} = u_{x,\mathrm{plan},j} + K_{p,x}(x_{\mathrm{ref},j} - x_j) + K_{d,x}(v_{x,\mathrm{ref},j} - v_{x,j}) - \gamma_{\mathrm{ff}}\,\Delta\hat{\xi}_j - \Delta w_{\mathrm{det},j},
+    \label{eq:ff_cmd}
+  \end{equation}
+  with $\gamma_{\mathrm{ff}} = 0.70 < 1$ curbing noise/tilt oscillations (vertical PD unchanged). Without a plan (terminal descent, fallback), the whole $\hat{\xi}_j$ and $w_{\mathrm{det}}(y_j)$ are
+    cancelled. If a replan fails, the active plan and $(t_{\mathrm{plan}}, \hat{\xi}_0)$ are kept while more than $0.3\,\mathrm{s}$ of it remain.
+\end{itemize}
+
+\paragraph{Stage~2: Dynamic Obstacle Margins via Convex Risk Penalty.}
+
+Even with Stage~1 feedforward, the closed-loop lateral deviation from the planned trajectory cannot be
+driven to zero: some error remains due to future unknown gusts, lags, calculation time and stochastic
+body torque. Take a half-plane $n_{i,k}^\top r_k \ge b_{i,k}$ of Section~5.1. The tightened constraint
+$n_{i,k}^\top r_k \ge b_{i,k} + z_\varepsilon \sigma_{i,k}$, with $z_\varepsilon := \Phi^{-1}(1-\varepsilon)$ and $\Phi$ the
+standard normal CDF, would bound by $\varepsilon$ the probability of crossing it at node $k$\footnote{If the signed
+distance is $D_{i,k}\sim\mathcal{N}(d_{i,k},\sigma_{i,k}^2)$, then
+$\mathbb{P}(D_{i,k}\ge0)=\Phi(d_{i,k}/\sigma_{i,k})\ge1-\varepsilon \iff d_{i,k}/\sigma_{i,k}\ge z_\varepsilon$.}, but it is a hard
+constraint: in a narrow corridor, two opposing margins can overlap and make the SOCP infeasible. We therefore
+move the risk from the constraints to the objective, as a convex penalty that is always feasible.
+
+The lateral standard deviation $\sigma_{i,k}$ is obtained in two steps. First, the closed-loop error state
+$\zeta_j = (\delta x_j, \delta v_{x,j}, \delta\hat\xi_j)^\top$ (position error, velocity error, gust mis-estimate)
+obeys, at the $50\,\mathrm{Hz}$ rate, $\zeta_{j+1} = A_{cl}\zeta_j + b_w \epsilon_j$ with
+$\epsilon_j\sim\mathcal{N}(0,1)$, $b_w=(0,0,\sigma_\xi\sqrt{1-\phi^2})^\top$ and
+\[
+  A_{cl}=\begin{pmatrix}1-\frac{h^2}{2}K_{p,x} & h-\frac{h^2}{2}K_{d,x} & \frac{h^2}{2}(1-\gamma_e)\\
+  -hK_{p,x} & 1-hK_{d,x} & h(1-\gamma_e)\\ 0 & 0 & \phi\end{pmatrix},
+\]
+where $K_{p,x}, K_{d,x}$ are the gains of \eqref{eq:ff_cmd} and $\gamma_e=0.35$ is a tuned effective feedforward gain.
+Its covariance follows the discrete Lyapunov recursion
+\begin{equation}
+  P_{j+1} = A_{cl} P_j A_{cl}^\top + b_w b_w^\top, \qquad P_0 = \mathrm{diag}(0,0,\sigma_\xi^2/4),
+  \label{eq:lyap}
+\end{equation}
+tabulated once per episode up to $1.5\,\mathrm{s}$ and held constant beyond. Reading $\sigma_{x,\mathrm{wind},k}^2 := (P_{j(k)})_{1,1}$ at
+$j(k) = \min\{\mathrm{round}(s_k/h),\,1.5/h\}$ and adding the residuals $(\sigma_{rb,x},\sigma_{rb,y})=(0.12,0.05)\,\mathrm{m}$
+measured on wind-free rollouts gives
+$\Sigma_{r,k} := \mathrm{diag}(\sigma_{x,\mathrm{wind},k}^2+\sigma_{rb,x}^2,\ \sigma_{rb,y}^2)$\footnote{The wind term has no
+$y$ component since there is no vertical wind, so the error is much larger in $x$ than in $y$.}.
+Second, only the component of this error normal to a given half-plane can cause a collision, so we project
+$\Sigma_{r,k}$ onto the unit normal $n_{i,k}$ of each active half-plane (up to four obstacles within $4\,\mathrm{m}$ per node):
+\begin{equation}
+  \sigma_{i,k} := \sqrt{n_{i,k}^\top \Sigma_{r,k}\, n_{i,k}}.
+  \label{eq:sigdir}
+\end{equation}
+A vertical wall ($n_{i,k} = (\pm1,0)$) thus inherits the full wind-driven spread, while a roof flown over
+from above ($n_{i,k}=(0,1)$) only inherits the small rigid-body term $\sigma_{rb,y}$.
+
+The exact collision probability $\Phi(-d_{i,k}/\sigma_{i,k})$, with $d_{i,k} := n_{i,k}^\top r_k - b_{i,k}$,
+is convex and decreasing for $d_{i,k}\ge 0$ but not SOC-representable. We lower-bound it by the maximum of
+$M=6$ tangent lines at the fixed points $\bar z_m \in\{0,0.4,\dots,2\}$, with universal coefficients $\alpha_m = -\varphi(\bar z_m)$,
+$\beta_m = \Phi(-\bar z_m)+\bar z_m\varphi(\bar z_m)$ computed once offline, and enforce the resulting
+epigraph through an auxiliary variable $q_{i,k}\ge 0$:
+\begin{equation}
+  q_{i,k} \;\ge\; \alpha_m\,\frac{n_{i,k}^\top r_k - b_{i,k}}{\sigma_{i,k}} + \beta_m,
+  \quad m=1,\dots,M, \qquad q_{i,k}\ge 0,
+  \label{eq:tangent}
+\end{equation}
+added to the objective as $w_{haz}\sum_{i,k} q_{i,k}$. Since $q_{i,k}$ is otherwise unconstrained and
+carries a strictly positive cost, the solver drives it exactly onto the tightest active bound in \eqref{eq:tangent}, so it
+equals the tangent approximation of $\Phi(-d_{i,k}/\sigma_{i,k})$ at optimality. The penalty vanishes once
+$d_{i,k}/\sigma_{i,k}$ exceeds $\approx 2.4$ and grows linearly on the unsafe side, which favours the middle of a
+narrow corridor instead of making the problem infeasible. It is a heuristic risk measure, not a probabilistic
+guarantee. The only softened constraints are the region constraints of Section~5.1 (slacks $\nu_k,\nu'_k\ge0$,
+weighted by $w_{\mathrm{em}}\gg w_{\mathrm{haz}}$): this $\ell_1$ penalty is used only when no replan with $\nu=0$ is
+feasible, so that a plan can still be returned after an exceptional gust. All added terms are affine in $r_k$ given
+the precomputed $\sigma_{i,k}$, so the problem of Section~5.1 remains an SOCP.

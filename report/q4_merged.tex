@@ -1,0 +1,89 @@
+% ==========================================
+% QUESTION 4
+% ==========================================
+\section*{Question 4: Cascade Control on Benchmark B2}
+
+\textbf{Architecture.} The point-mass SOCP ignores body rotation, so we close the loop at three levels: guidance
+(every $0.5$\,s), translational tracking and attitude control (both at $50$\,Hz). Guidance solves the SOCP of
+Question~2 from the measured $(r,v,m)$ ($N=20$, $\theta_{\max}=25^\circ$, glide slope $30^\circ$ for $k\ge1$ since
+the measured state may violate it), with the gate condition $|x_N|\le0.5$\,m, $y_N=y_g$, $v_N=(0,-v_g)$, where
+$(y_g,v_g)=(1,1.2)$, or $(1.5,0.8)$ in light gravity. It plans with $\rho_2=0.9F$, which leaves $10\%$ of the thrust
+for feedback. Below the gate, a terminal controller descends at the constant speed $v_g$.
+
+The first time-to-go search evaluates the fuel on $10$ values in $[1,9]$\,s, followed by $6$ golden-section
+iterations. Infeasible or uncertified solutions ($\max_k(\sigma_k-\norm{u_k})/\sigma_k>10^{-3}$) are rejected. The
+minimum-fuel plan leaves no time to rotate, so it is solved again with $1.1\,t^\star$ (kept if feasible and
+certified). Each replan then tries the remaining time $\bar t$, $1.15\,\bar t$ and $1.3\,\bar t$, and starts a new search
+only if all fail or $\bar t\le0.6$\,s. These re-solves need not be certified: clipping the throttle at $50\%$ creates a
+small error that feedback removes, which is cheaper than a new search.
+
+\textbf{Tracking.} Between two nodes, $(r_{\mathrm{ref}},v_{\mathrm{ref}})$ follow the exact zero-order-hold dynamics
+with constant $u_k$. We command
+\[
+    a_{\mathrm{cmd}}=u_k+K_p(r_{\mathrm{ref}}-r)+K_d(v_{\mathrm{ref}}-v),
+    \qquad K_p=\mathrm{diag}(1.5,\,2),\quad K_d=\mathrm{diag}(2.5,\,3),
+\]
+with throttle $\norm{a_{\mathrm{cmd}}}m/F$ clipped to $[0.5,1]$ and attitude
+$\theta_d=-\mathrm{atan2}(a_{\mathrm{cmd},x},a_{\mathrm{cmd},y})$ clipped to $\pm35^\circ$. With perfect actuation and a
+disturbance acceleration $d$, the error $e=r_{\mathrm{ref}}-r$ obeys $\ddot e+K_d\dot e+K_pe=-d$: the natural
+frequencies are $1.2$ and $1.4$\,rad/s with damping close to $1$ (no oscillation). The attitude loop
+($k_p=25$, $k_d=10$, i.e.\ $5$\,rad/s) is $3.5$ to $4$ times faster, which justifies treating the thrust direction
+as an input.
+
+\textbf{Light gravity.} Here $\rho_1/m>|g_y|$, so an engine that stays on cannot sustain a descent. The set
+$\{0\}\cup[\rho_1,\rho_2]$ is relaxed to its convex hull $[0,\rho_2]$. This relaxation is \emph{not} lossless:
+demands below $50\%$ are flown as $50\%$ pulses by a sigma--delta modulator, which preserves the average thrust.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth,height=5.5cm,keepaspectratio]{figures/q4_b2.pdf}
+    \vspace{-0.2cm}
+    \caption{Benchmark B2 (5 conditions $\times$ 100 seeds): success rate, fuel per successful landing, touchdown position and vertical speed.}
+    \label{fig:b2}
+\end{figure}
+\vspace{2pt}
+
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccc|ccccc@{}}
+\toprule
+ & \multicolumn{4}{c|}{\textbf{All 500 episodes}} & \multicolumn{5}{c}{\textbf{Success rate per condition (\%)}} \\
+Controller & Success & Fuel (g) & $t_f$ (s) & ms/step & nom. & heavy & light & gusty & storm \\
+\midrule
+LCvx cascade & \textbf{98.8\%} & 200 & 5.5 & 0.27 & 100 & 100 & 100 & 96 & 98 \\
+Heuristic & 78.2\% & \textbf{144} & 4.2 & 0.004 & 96 & 48 & 96 & 86 & 65 \\
+PPO & 69.6\% & 273 & 7.7 & 0.06 & 93 & 82 & 100 & 49 & 24 \\
+\bottomrule
+\end{tabular}
+\caption{B2 summary. Fuel and $t_f$ are averaged over successful landings.}
+\label{tab:b2}
+\end{table}
+
+\begin{itemize}
+    \item \textbf{Success.} The cascade succeeds in at least $96\%$ of the episodes in every condition: gravity and the measured state enter the SOCP, and replanning corrects the wind drift although the plan does not model wind. The heuristic, tuned for nominal gravity, fails in \emph{heavy}, and PPO, trained without wind, fails in \emph{gusty} and \emph{storm}.
+    \item \textbf{Fuel.} The cascade uses $39\%$ more fuel than the heuristic. It keeps safety margins ($10\%$ longer flight, $90\%$ of the maximum thrust) and its engine stays on, whereas the heuristic can switch it off and lands sooner. About $40\%$ of the cascade fuel (30 seeds per condition) is spent in the terminal constant-speed descent, which holds near-weight thrust.
+    \item \textbf{Computation.} $0.27$\,ms per step on average, and $2.6$\,ms per SOCP (Apple M2). The initial $t_f$ search takes about $50$\,ms, longer than one $20$\,ms control step, so on board it would have to run asynchronously.
+\end{itemize}
+
+% -------- Optional: ablation (delete down to "end of ablation" if over the page limit) --------
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Same 500 episodes & Full & No PD & No replanning & Neither & No time margin \\
+\midrule
+Success, all / storm (\%) & 98.8 / 98 & 92.0 / 83 & 94.2 / 83 & 49.0 / 4 & 97.8 / 93 \\
+Mean score & 86.5 & 79.2 & 84.1 & 44.1 & 86.5 \\
+Fuel (g) & 200 & 217 & 175 & 170 & 188 \\
+\bottomrule
+\end{tabular}
+\caption{Ablation of the cascade on B2 (score: landing points minus fuel penalty; fuel on successes).}
+\label{tab:b2_ablation}
+\end{table}
+PD feedback (fast, local) and replanning (slow, restores feasibility) are complementary: removing both halves the
+success rate. The $10\%$ time margin costs about $12$\,g of fuel for a gain in \emph{storm}, at an unchanged mean score.
+% -------- end of ablation --------
+

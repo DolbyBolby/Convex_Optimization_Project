@@ -1,0 +1,27 @@
+[project]
+name = "convex-optimization-project"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "clarabel==0.11.1",
+    "cvxpy==1.9.3",
+    "gymnasium[box2d]==1.4.0",
+    "matplotlib>=3.11.2",
+    "numpy==2.5.3",
+    "pillow==12.3.0",
+    "scipy==1.18.1",
+    "stable-baselines3==2.9.2",
+    "torch==2.15.0",
+]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+    "ruff>=0.17.5",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
